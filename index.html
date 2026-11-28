@@ -780,14 +780,9 @@ function ItemModal({ product, initial, onClose, onConfirm, onDelete, confirmLabe
             <button
               key={u}
               onClick={() => {
+                // Changer d'unité réinitialise la quantité : 1 pour paquet/kg, 100 pour g
                 setUnit(u);
-                // En passant sur "g", on cale la quantité sur une base ronde (100 g par défaut,
-                // ou la valeur déjà saisie arrondie à la dizaine) pour que les +/- restent ronds ensuite.
-                if (u === "g") {
-                  // q <= 10 correspond typiquement à la quantité par défaut (1, en kg/paquet) plutôt
-                  // qu'à un vrai poids déjà saisi : dans ce cas on démarre sur une base ronde de 100 g.
-                  setQty((q) => (q > 10 ? Math.round(q / 10) * 10 : 100));
-                }
+                setQty(u === "g" ? 100 : 1);
               }}
               style={{ padding: "7px 14px", borderRadius: 999, fontSize: 13, fontWeight: 600, border: `1px solid ${unit === u ? c.accent : "var(--color-primary-border)"}`, background: unit === u ? c.accent + "26" : "transparent", color: unit === u ? c.accent : "#7A7968", cursor: "pointer" }}
             >
