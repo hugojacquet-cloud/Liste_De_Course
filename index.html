@@ -3044,6 +3044,43 @@ function App({ initialData, remoteData, remoteVersion, onDataChange, householdNa
     setList((l) => [...l, ...newEntries]);
   };
 
+  const buildListExport = () => {
+    const today = new Date().toISOString().slice(0, 10);
+    const items = visibleList.map((it) => {
+      const p = products.find((pr) => pr.id === it.productId);
+      const est = p ? estimateItemPrice(it, p) : null;
+      return {
+        produit: p ? p.name : it.productId,
+        id: it.productId,
+        rayon: p ? (catInfo(p.cat) || {}).label : null,
+        quantite: it.qty,
+        unite: it.unit,
+        note: it.note || null,
+        achete: !!it.bought,
+        recette: it.fromRecipe || null,
+        prix_estime: est != null ? Math.round(est * 100) / 100 : null,
+        catalogue: p ? {
+          prix_paquet: p.priceUnit != null && p.priceUnit !== "" ? Number(p.priceUnit) : null,
+          prix_kg: p.priceKg != null && p.priceKg !== "" ? Number(p.priceKg) : null,
+          poids_article_g: p.weight ?? null,
+          sous_produits: (p.variants || []).map((v) => v.name),
+        } : null,
+      };
+    });
+    return { liste: activeList?.name || "Ma liste", date: today, total_estime: estimatedTotal != null ? Math.round(estimatedTotal * 100) / 100 : null, articles: items };
+  };
+  const exportShoppingList = () => {
+    const data = buildListExport();
+    downloadJson(`liste-courses-${data.date}.json`, data);
+    setCloudMessage("✓ Liste exportée");
+  };
+  const copyShoppingList = async () => {
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(buildListExport(), null, 2));
+      setCloudMessage("✓ Liste copiée");
+    } catch (e) { setCloudMessage("❌ Copie impossible"); }
+  };
+
   const [addRecipeModal, setAddRecipeModal] = useState(null); // recette en cours de sélection d'ingrédients
 
   const saveRecipe = (recipe) => {
@@ -3642,6 +3679,7 @@ function App({ initialData, remoteData, remoteVersion, onDataChange, householdNa
                 {[
                   { key: "installation", label: "Installation" },
                   { key: "style", label: "Style" },
+                  { key: "export", label: "Export" },
                   { key: "maj", label: "Mise à jour" },
                   ...(isAdmin ? [{ key: "admin", label: "Admin" }] : []),
                 ].map((t) => (
@@ -3710,6 +3748,29 @@ function App({ initialData, remoteData, remoteVersion, onDataChange, householdNa
                   <p style={{ fontSize: 11.5, color: "#ADAB98", margin: "10px 0 0", lineHeight: 1.4 }}>
                     Sans risque de doublon : tu choisis quels nouveaux produits ajouter, et les produits déjà identiques ne sont pas listés.
                   </p>
+                </>
+              )}
+
+              {optionsTab === "export" && (
+                <>
+                  <label style={{ fontSize: 12.5, fontWeight: 600, color: "#9A9887", textTransform: "uppercase", letterSpacing: "0.04em" }}>Exporter la liste de course</label>
+                  <p style={{ fontSize: 11.5, color: "#ADAB98", margin: "8px 0 14px", lineHeight: 1.4 }}>
+                    Exporte tous les produits et quantités de la liste actuelle ({visibleList.length} article{visibleList.length > 1 ? "s" : ""}), avec les infos du catalogue (prix, poids, sous-produits). Pratique à envoyer avec un ticket de caisse.
+                  </p>
+                  <div style={{ display: "flex", gap: 8 }}>
+                    <button
+                      onClick={exportShoppingList}
+                      style={{ flex: 1, padding: "13px 16px", borderRadius: 12, border: "none", background: "var(--color-accent)", color: "var(--color-primary)", fontWeight: 700, fontSize: 13.5, cursor: "pointer" }}
+                    >
+                      📥 Télécharger
+                    </button>
+                    <button
+                      onClick={copyShoppingList}
+                      style={{ flex: 1, padding: "13px 16px", borderRadius: 12, border: "1px solid var(--color-primary-border)", background: "var(--color-primary)", color: "#23262E", fontWeight: 600, fontSize: 13.5, cursor: "pointer" }}
+                    >
+                      📋 Copier
+                    </button>
+                  </div>
                 </>
               )}
 
