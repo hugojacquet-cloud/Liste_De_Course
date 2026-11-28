@@ -1717,20 +1717,27 @@ function ImportReviewModal({ diff, onClose, onApply }) {
                     </span>
                     <span style={{ flex: 1, fontSize: 14, fontWeight: 500, color: "#23262E" }}>{u.name}</span>
                     <div style={{ textAlign: "right" }}>
-                      {u.priceChanged && (
+                      {(u.unitChanged || u.kgChanged || u.weightChanged) && (
                         <div style={{ fontSize: 12 }}>
-                          {u.raw.priceUnit != null && (
+                          {u.unitChanged && (
                             <div>
-                              {u.oldPriceUnit != null && <span style={{ color: "#ADAB98", textDecoration: "line-through", marginRight: 4 }}>{formatEuro(Number(u.oldPriceUnit))}</span>}
-                              <span style={{ color: "#3FA184", fontWeight: 700 }}>{formatEuro(Number(u.raw.priceUnit))}</span>
+                              {u.oldPriceUnit != null && u.oldPriceUnit !== "" && <span style={{ color: "#ADAB98", textDecoration: "line-through", marginRight: 4 }}>{formatEuro(Number(u.oldPriceUnit))}</span>}
+                              <span style={{ color: "#3FA184", fontWeight: 700 }}>{u.raw.priceUnit != null && u.raw.priceUnit !== "" ? formatEuro(Number(u.raw.priceUnit)) : "—"}</span>
                               <span style={{ color: "#ADAB98" }}>/paquet</span>
                             </div>
                           )}
-                          {u.raw.priceKg != null && (
+                          {u.kgChanged && (
                             <div>
-                              {u.oldPriceKg != null && <span style={{ color: "#ADAB98", textDecoration: "line-through", marginRight: 4 }}>{formatEuro(Number(u.oldPriceKg))}</span>}
-                              <span style={{ color: "#3FA184", fontWeight: 700 }}>{formatEuro(Number(u.raw.priceKg))}</span>
+                              {u.oldPriceKg != null && u.oldPriceKg !== "" && <span style={{ color: "#ADAB98", textDecoration: "line-through", marginRight: 4 }}>{formatEuro(Number(u.oldPriceKg))}</span>}
+                              <span style={{ color: "#3FA184", fontWeight: 700 }}>{u.raw.priceKg != null && u.raw.priceKg !== "" ? formatEuro(Number(u.raw.priceKg)) : "—"}</span>
                               <span style={{ color: "#ADAB98" }}>/kg</span>
+                            </div>
+                          )}
+                          {u.weightChanged && (
+                            <div>
+                              {u.oldWeight != null && u.oldWeight !== "" && <span style={{ color: "#ADAB98", textDecoration: "line-through", marginRight: 4 }}>{String(u.oldWeight).replace(".", ",")} g</span>}
+                              <span style={{ color: "#3FA184", fontWeight: 700 }}>{u.raw.weight != null && u.raw.weight !== "" ? `${String(u.raw.weight).replace(".", ",")} g` : "—"}</span>
+                              <span style={{ color: "#ADAB98" }}>/article</span>
                             </div>
                           )}
                         </div>
@@ -1776,7 +1783,7 @@ function ImportReviewModal({ diff, onClose, onApply }) {
                     </span>
                     <span style={{ flex: 1 }}>
                       <div style={{ fontSize: 14, fontWeight: 500, color: "#23262E" }}>{n.name}</div>
-                      <div style={{ fontSize: 11.5, color: "#9A9887" }}>{c.label}{formatProductPrice(n) ? ` · ${formatProductPrice(n)}` : ""}</div>
+                      <div style={{ fontSize: 11.5, color: "#9A9887" }}>{c.label}{formatProductPrice(n) ? ` · ${formatProductPrice(n)}` : ""}{n.weight ? ` · ${String(n.weight).replace(".", ",")} g/article` : ""}</div>
                     </span>
                     <span
                       style={{
@@ -2728,17 +2735,21 @@ function App({ initialData, remoteData, remoteVersion, onDataChange, householdNa
     items.forEach((it) => {
       const existing = byId.get(it.id);
       if (existing) {
-        const priceChanged = priceDiffers(it.priceUnit, existing.priceUnit) || priceDiffers(it.priceKg, existing.priceKg);
+        // On ne compare un champ que s'il est présent dans le fichier importé (un champ absent = "ne pas toucher").
+        const unitChanged = it.priceUnit !== undefined && priceDiffers(it.priceUnit, existing.priceUnit);
+        const kgChanged = it.priceKg !== undefined && priceDiffers(it.priceKg, existing.priceKg);
+        const weightChanged = it.weight !== undefined && priceDiffers(it.weight, existing.weight);
+        const priceChanged = unitChanged || kgChanged;
         const catChanged = !!it.cat && it.cat !== existing.cat;
         const existingVariantNames = new Set((existing.variants || []).map((v) => normalize(v.name)));
         const newVariants = (it.variants || []).filter((v) => v && v.name && !existingVariantNames.has(normalize(v.name)));
-        if (priceChanged || catChanged || newVariants.length) {
+        if (priceChanged || weightChanged || catChanged || newVariants.length) {
           updates.push({
             id: it.id, name: existing.name, icon: existing.icon,
-            oldPriceUnit: existing.priceUnit, oldPriceKg: existing.priceKg,
+            oldPriceUnit: existing.priceUnit, oldPriceKg: existing.priceKg, oldWeight: existing.weight,
             oldCat: existing.cat, newCat: it.cat,
             oldVariants: existing.variants || [], newVariants,
-            priceChanged, catChanged, raw: it,
+            priceChanged, unitChanged, kgChanged, weightChanged, catChanged, raw: it,
           });
         }
         // Sinon (import identique à l'existant) : rien à afficher, comme demandé.
@@ -2756,10 +2767,9 @@ function App({ initialData, remoteData, remoteVersion, onDataChange, householdNa
   const applyImportDiff = (updates, selectedNewIds, newOnesList) => {
     updates.forEach((u) => {
       const patch = {};
-      if (u.priceChanged) {
-        if (u.raw.priceUnit !== undefined) patch.priceUnit = numOrNull(u.raw.priceUnit);
-        if (u.raw.priceKg !== undefined) patch.priceKg = numOrNull(u.raw.priceKg);
-      }
+      if (u.unitChanged) patch.priceUnit = numOrNull(u.raw.priceUnit);
+      if (u.kgChanged) patch.priceKg = numOrNull(u.raw.priceKg);
+      if (u.weightChanged) patch.weight = numOrNull(u.raw.weight);
       if (u.catChanged) patch.cat = u.raw.cat;
       if (u.newVariants && u.newVariants.length) {
         patch.variants = [
