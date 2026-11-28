@@ -2591,19 +2591,6 @@ function App({ initialData, remoteData, remoteVersion, onDataChange, householdNa
     });
   }, []);
 
-  // Nettoyage ponctuel : retire de la liste les articles dont le produit n'existe plus (orphelins
-  // laissés par d'anciennes suppressions ou désynchronisations) — ils étaient invisibles mais comptés.
-  useEffect(() => {
-    const known = new Set([
-      ...PRODUCTS.filter((p) => !deletedProductIds.includes(p.id)).map((p) => p.id),
-      ...customProducts.map((p) => p.id),
-    ]);
-    setList((l) => {
-      const cleaned = l.filter((it) => known.has(it.productId));
-      return cleaned.length === l.length ? l : cleaned;
-    });
-  }, []);
-
   useEffect(() => {
     if (skipNextPush.current) { skipNextPush.current = false; return; }
     if (onDataChange) onDataChange({ list, recipes, customProducts, productOverrides, deletedProductIds, customIcons, lists, activeListId, loyaltyCards, categoryOrder });
@@ -2859,9 +2846,6 @@ function App({ initialData, remoteData, remoteVersion, onDataChange, householdNa
     } else {
       setDeletedProductIds((ids) => [...ids, id]);
     }
-    // Évite les articles "orphelins" : on retire aussi toute référence à ce produit dans la liste et les recettes.
-    setList((l) => l.filter((it) => it.productId !== id));
-    setRecipes((r) => r.map((rc) => ({ ...rc, ingredients: (rc.ingredients || []).filter((ing) => ing.productId !== id) })));
   };
 
   const openNewProductModal = () => setProductModal({ mode: "create" });
@@ -3058,6 +3042,73 @@ function App({ initialData, remoteData, remoteVersion, onDataChange, householdNa
       fromRecipe: recipe.name,
     }));
     setList((l) => [...l, ...newEntries]);
+  };
+
+  const buildListExport = () => {
+    const today = new Date().toISOString().slice(0, 10);
+    const items = visibleList.map((it) => {
+      const p = products.find((pr) => pr.id === it.productId);
+      const est = p ? estimateItemPrice(it, p) : null;
+      return {
+        produit: p ? p.name : it.productId,
+        id: it.productId,
+        rayon: p ? (catInfo(p.cat) || {}).label : null,
+        quantite: it.qty,
+        unite: it.unit,
+        note: it.note || null,
+        achete: !!it.bought,
+        recette: it.fromRecipe || null,
+        prix_estime: est != null ? Math.round(est * 100) / 100 : null,
+        catalogue: p ? {
+          prix_paquet: p.priceUnit != null && p.priceUnit !== "" ? Number(p.priceUnit) : null,
+          prix_kg: p.priceKg != null && p.priceKg !== "" ? Number(p.priceKg) : null,
+          poids_article_g: p.weight ?? null,
+          sous_produits: (p.variants || []).map((v) => v.name),
+        } : null,
+      };
+    });
+    return { liste: activeList?.name || "Ma liste", date: today, total_estime: estimatedTotal != null ? Math.round(estimatedTotal * 100) / 100 : null, articles: items };
+  };
+  const exportShoppingList = () => {
+    const data = buildListExport();
+    downloadJson(`liste-courses-${data.date}.json`, data);
+    setCloudMessage("✓ Liste exportée");
+  };
+  const buildListText = () => {
+    const fmtQty = (n) => String(n).replace(".", ",");
+    const byCat = {};
+    visibleList.forEach((it) => {
+      const p = products.find((pr) => pr.id === it.productId);
+      if (!p) return;
+      (byCat[p.cat] = byCat[p.cat] || []).push({ it, p });
+    });
+    const lines = [`Liste de courses - ${activeList?.name || "Ma liste"}`];
+    orderedCategoryKeys.forEach((k) => {
+      const entries = byCat[k];
+      if (!entries) return;
+      lines.push("", (catInfo(k) || {}).label || k);
+      entries.forEach(({ it, p }) => {
+        const qty = it.unit === "paquet" ? fmtQty(it.qty) : `${fmtQty(it.qty)} ${it.unit}`;
+        lines.push(`- ${p.name}${it.note ? ` (${it.note})` : ""} : ${qty}`);
+      });
+    });
+    return lines.join("\n");
+  };
+  const copyShoppingList = async () => {
+    try {
+      await navigator.clipboard.writeText(buildListText());
+      setCloudMessage("✓ Liste copiée");
+    } catch (e) { setCloudMessage("❌ Copie impossible"); }
+  };
+  const exportShoppingListText = () => {
+    const blob = new Blob([buildListText()], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `liste-courses-${new Date().toISOString().slice(0, 10)}.txt`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setCloudMessage("✓ Liste exportée");
   };
 
   const [addRecipeModal, setAddRecipeModal] = useState(null); // recette en cours de sélection d'ingrédients
@@ -3546,7 +3597,7 @@ function App({ initialData, remoteData, remoteVersion, onDataChange, householdNa
           onCreate={createList}
           onRename={renameList}
           onDelete={deleteList}
-          itemCounts={Object.fromEntries(lists.map((l) => [l.id, list.filter((it) => (it.group || lists[0]?.id) === l.id && !it.bought && products.some((p) => p.id === it.productId)).length]))}
+          itemCounts={Object.fromEntries(lists.map((l) => [l.id, list.filter((it) => (it.group || lists[0]?.id) === l.id && !it.bought).length]))}
         />
       )}
 
@@ -3658,6 +3709,7 @@ function App({ initialData, remoteData, remoteVersion, onDataChange, householdNa
                 {[
                   { key: "installation", label: "Installation" },
                   { key: "style", label: "Style" },
+                  { key: "export", label: "Export" },
                   { key: "maj", label: "Mise à jour" },
                   ...(isAdmin ? [{ key: "admin", label: "Admin" }] : []),
                 ].map((t) => (
@@ -3729,6 +3781,29 @@ function App({ initialData, remoteData, remoteVersion, onDataChange, householdNa
                 </>
               )}
 
+              {optionsTab === "export" && (
+                <>
+                  <label style={{ fontSize: 12.5, fontWeight: 600, color: "#9A9887", textTransform: "uppercase", letterSpacing: "0.04em" }}>Exporter la liste de course</label>
+                  <p style={{ fontSize: 11.5, color: "#ADAB98", margin: "8px 0 14px", lineHeight: 1.4 }}>
+                    Une liste classique, classée par rayon, avec les quantités ({visibleList.length} article{visibleList.length > 1 ? "s" : ""}). Tu peux la copier-coller ou la télécharger en fichier texte.
+                  </p>
+                  <div style={{ display: "flex", gap: 8 }}>
+                    <button
+                      onClick={copyShoppingList}
+                      style={{ flex: 1, padding: "13px 16px", borderRadius: 12, border: "none", background: "var(--color-accent)", color: "var(--color-primary)", fontWeight: 700, fontSize: 13.5, cursor: "pointer" }}
+                    >
+                      📋 Copier
+                    </button>
+                    <button
+                      onClick={exportShoppingListText}
+                      style={{ flex: 1, padding: "13px 16px", borderRadius: 12, border: "1px solid var(--color-primary-border)", background: "var(--color-primary)", color: "#23262E", fontWeight: 600, fontSize: 13.5, cursor: "pointer" }}
+                    >
+                      📥 Fichier
+                    </button>
+                  </div>
+                </>
+              )}
+
               {optionsTab === "admin" && isAdmin && (
                 <>
                   <label style={{ fontSize: 12.5, fontWeight: 600, color: "#9A9887", textTransform: "uppercase", letterSpacing: "0.04em" }}>Catalogue</label>
@@ -3758,6 +3833,14 @@ function App({ initialData, remoteData, remoteVersion, onDataChange, householdNa
                   <p style={{ fontSize: 11.5, color: "#ADAB98", margin: "8px 0 0", lineHeight: 1.4 }}>
                     Un seul fichier pour tout : id, nom, tag, icône, rayon, prix, poids et sous-produits, pour le catalogue de base comme pour tes articles personnalisés.
                   </p>
+                  <label style={{ fontSize: 12.5, fontWeight: 600, color: "#9A9887", textTransform: "uppercase", letterSpacing: "0.04em", display: "block", marginTop: 22 }}>Liste de course</label>
+                  <button
+                    onClick={exportShoppingList}
+                    title="Exporte la liste actuelle (quantités + infos catalogue : prix, poids, sous-produits) en JSON"
+                    style={{ width: "100%", marginTop: 8, padding: "13px 16px", borderRadius: 12, border: "1px solid var(--color-primary-border)", background: "var(--color-primary)", color: "#23262E", fontWeight: 600, fontSize: 13.5, cursor: "pointer" }}
+                  >
+                    Exporter la liste de course
+                  </button>
                   <p style={{ fontSize: 11.5, color: "#ADAB98", margin: "10px 0 0", lineHeight: 1.4 }}>
                     {customProducts.length === 0
                       ? "Aucun article personnalisé pour l'instant."
@@ -3840,6 +3923,67 @@ function rowToData(row) {
     activeListId: row.active_list_id ?? (row.lists?.[0]?.id ?? "default"),
     loyaltyCards: row.loyalty_cards ?? [],
     categoryOrder: row.category_order ?? [],
+  };
+}
+
+// --- Outils de synchronisation (comparaison, fusion à 3 voies) --------------
+
+// JSON "stable" : clés triées, pour comparer deux états même si Postgres (jsonb) a réordonné les clés.
+function stable(v) {
+  return JSON.stringify(v, (k, val) =>
+    val && typeof val === "object" && !Array.isArray(val)
+      ? Object.keys(val).sort().reduce((o, key) => { if (val[key] !== undefined) o[key] = val[key]; return o; }, {})
+      : val
+  );
+}
+function sameTs(a, b) {
+  if (!a || !b) return false;
+  const x = Date.parse(a), y = Date.parse(b);
+  return !Number.isNaN(x) && x === y;
+}
+function dataToRow(d) {
+  return {
+    list: d.list, recipes: d.recipes, custom_products: d.customProducts,
+    product_overrides: d.productOverrides, deleted_product_ids: d.deletedProductIds,
+    custom_icons: d.customIcons, lists: d.lists, active_list_id: d.activeListId,
+    loyalty_cards: d.loyaltyCards, category_order: d.categoryOrder,
+  };
+}
+// Fusion d'un tableau d'objets identifiés par une clé : on part de la version serveur (remote) et on
+// y rejoue uniquement ce que NOUS avons changé depuis la dernière synchro (base) : ajouts, retraits, modifs.
+function mergeByKey(base, local, remote, keyOf) {
+  const bm = new Map((base || []).map((x) => [keyOf(x), x]));
+  const lm = new Map((local || []).map((x) => [keyOf(x), x]));
+  const out = new Map();
+  (remote || []).forEach((x) => out.set(keyOf(x), x));
+  bm.forEach((_, k) => { if (!lm.has(k)) out.delete(k); });
+  lm.forEach((lv, k) => {
+    const bv = bm.get(k);
+    if (bv === undefined || stable(bv) !== stable(lv)) out.set(k, lv);
+  });
+  return [...out.values()];
+}
+function mergeObj(base, local, remote) {
+  const out = { ...(remote || {}) };
+  const b = base || {}, l = local || {};
+  Object.keys(b).forEach((k) => { if (!(k in l)) delete out[k]; });
+  Object.keys(l).forEach((k) => { if (!(k in b) || stable(b[k]) !== stable(l[k])) out[k] = l[k]; });
+  return out;
+}
+const pickChanged = (b, l, r) => (stable(l) !== stable(b) ? l : r);
+function mergeData(base, local, remote) {
+  const b = base || emptyData;
+  return {
+    list: mergeByKey(b.list, local.list, remote.list, (x) => x.listId),
+    recipes: mergeByKey(b.recipes, local.recipes, remote.recipes, (x) => x.id),
+    customProducts: mergeByKey(b.customProducts, local.customProducts, remote.customProducts, (x) => x.id),
+    productOverrides: mergeObj(b.productOverrides, local.productOverrides, remote.productOverrides),
+    deletedProductIds: mergeByKey(b.deletedProductIds, local.deletedProductIds, remote.deletedProductIds, (x) => x),
+    customIcons: mergeByKey(b.customIcons, local.customIcons, remote.customIcons, (x) => x),
+    lists: mergeByKey(b.lists, local.lists, remote.lists, (x) => x.id),
+    activeListId: pickChanged(b.activeListId, local.activeListId, remote.activeListId),
+    loyaltyCards: mergeByKey(b.loyaltyCards, local.loyaltyCards, remote.loyaltyCards, (x) => x.id),
+    categoryOrder: pickChanged(b.categoryOrder, local.categoryOrder, remote.categoryOrder),
   };
 }
 
@@ -4307,6 +4451,20 @@ function Root() {
   const [showFoyer, setShowFoyer] = useState(false);
   const [showOptions, setShowOptions] = useState(false);
   const saveTimer = useRef(null);
+  // --- état de synchronisation (refs : toujours à jour, même dans les callbacks anciens) ---
+  const hidRef = useRef(null);
+  const uidRef = useRef(null);
+  hidRef.current = currentHouseholdId;
+  uidRef.current = session?.user?.id ?? null;
+  const baseRef = useRef(null);         // dernier état identique au serveur (base de la fusion)
+  const serverTsRef = useRef(null);     // updated_at serveur correspondant à baseRef
+  const serverKnownRef = useRef(false); // true dès qu'on a lu le serveur au moins une fois
+  const inflightTsRef = useRef(null);   // updated_at de l'envoi en cours
+  const lastLocalData = useRef(null);   // dernier état local complet
+  const pushingRef = useRef(false);
+  const resyncingRef = useRef(false);
+  const resyncLaterRef = useRef(null);
+  const retryTimer = useRef(null);
 
   useEffect(() => {
     sb.auth.getSession().then(({ data }) => setSession(data.session ?? null));
@@ -4430,41 +4588,60 @@ function Root() {
   useEffect(() => {
     if (!session || !currentHouseholdId) return;
     let cancelled = false;
+    const hid = currentHouseholdId;
     setInitialData(null);
+    // Évite qu'un ancien état distant (autre foyer) soit rejoué dans la nouvelle App
+    setRemoteData(null);
+    setRemoteVersion(0);
     setOffline(false);
+    baseRef.current = null; serverTsRef.current = null; serverKnownRef.current = false;
+    inflightTsRef.current = null; lastLocalData.current = null;
+    if (saveTimer.current) { clearTimeout(saveTimer.current); saveTimer.current = null; }
     (async () => {
       try {
-        const { data: dataRow, error } = await sb.from("courses_data").select("*").eq("household_id", currentHouseholdId).maybeSingle();
+        let { data: row, error } = await sb.from("courses_data").select("*").eq("household_id", hid).maybeSingle();
         if (error) throw error;
-        if (!dataRow) {
-          await sb.from("courses_data").insert({ household_id: currentHouseholdId });
-          if (!cancelled) setInitialData(emptyData);
-        } else if (!cancelled) {
-          setInitialData(rowToData(dataRow));
+        if (!row) {
+          const ins = await sb.from("courses_data").insert({ household_id: hid }).select().single();
+          if (ins.error) throw ins.error;
+          row = ins.data;
         }
-        await refreshProfiles(currentHouseholdId);
-      } catch (e) {
-        // Pas de réseau / Supabase injoignable : on retombe sur la dernière copie connue en local (lecture seule)
         if (cancelled) return;
-        try {
-          const cached = JSON.parse(localStorage.getItem("courses_cache_" + currentHouseholdId) || "null");
-          setInitialData(cached || emptyData);
-        } catch (e2) { setInitialData(emptyData); }
+        const data = rowToData(row);
+        setBase(hid, data, row.updated_at);
+        lastLocalData.current = data;
+        try { localStorage.setItem("courses_cache_" + hid, JSON.stringify(data)); } catch (e) {}
+        setInitialData(data);
+        await refreshProfiles(hid);
+      } catch (e) {
+        // Pas de réseau / Supabase injoignable : dernière copie locale + dernière base connue.
+        // Dès que le réseau revient, on lit le serveur et on FUSIONNE (jamais d'écrasement aveugle).
+        if (cancelled) return;
+        let cached = null, storedBase = null;
+        try { cached = JSON.parse(localStorage.getItem("courses_cache_" + hid) || "null"); } catch (e2) {}
+        try { storedBase = JSON.parse(localStorage.getItem("courses_base_" + hid) || "null"); } catch (e2) {}
+        baseRef.current = storedBase;
+        serverTsRef.current = null;
+        serverKnownRef.current = false;
+        lastLocalData.current = cached || emptyData;
+        setInitialData(cached || emptyData);
         setOffline(true);
+        scheduleRetry();
       }
     })();
     return () => { cancelled = true; };
   }, [session?.user?.id, currentHouseholdId]);
 
-  // Abonnement temps réel scopé au foyer actif
+  // Abonnement temps réel scopé au foyer actif. Le temps réel sert de SIGNAL ("quelque chose a changé") :
+  // on relit alors la ligne complète, plutôt que de se fier au contenu du message (qui peut être tronqué).
   useEffect(() => {
     if (!session || !currentHouseholdId) return;
     const channel = sb
       .channel("courses_sync_" + currentHouseholdId)
       .on("postgres_changes", { event: "UPDATE", schema: "public", table: "courses_data", filter: `household_id=eq.${currentHouseholdId}` }, (payload) => {
-        if (payload.new.updated_by === session.user.id) return;
-        setRemoteData(rowToData(payload.new));
-        setRemoteVersion((v) => v + 1);
+        const ts = payload.new && payload.new.updated_at;
+        if (ts && (sameTs(ts, serverTsRef.current) || sameTs(ts, inflightTsRef.current))) return; // notre propre envoi
+        resync();
       })
       .on("postgres_changes", { event: "*", schema: "public", table: "courses_household_members", filter: `household_id=eq.${currentHouseholdId}` }, () => {
         refreshProfiles(currentHouseholdId);
@@ -4472,7 +4649,7 @@ function Root() {
       .on("postgres_changes", { event: "UPDATE", schema: "public", table: "courses_households", filter: `id=eq.${currentHouseholdId}` }, (payload) => {
         setMyHouseholds((hs) => hs.map((h) => (h.id === payload.new.id ? { ...h, name: payload.new.name } : h)));
       })
-      .subscribe();
+      .subscribe((status) => { if (status === "SUBSCRIBED") resync(); }); // (re)connexion : on rattrape ce qui a été manqué
     return () => { sb.removeChannel(channel); };
   }, [session?.user?.id, currentHouseholdId]);
 
@@ -4583,24 +4760,106 @@ function Root() {
     setShowAccount(false);
   };
 
-  const lastLocalData = useRef(null);
+  const setBase = (hid, data, ts) => {
+    baseRef.current = data;
+    serverTsRef.current = ts || null;
+    serverKnownRef.current = true;
+    try { localStorage.setItem("courses_base_" + hid, JSON.stringify(data)); } catch (e) {}
+  };
 
-  const pushToSupabase = async (householdId, data, userId) => {
-    return sb.from("courses_data").upsert({
-      household_id: householdId,
-      list: data.list,
-      recipes: data.recipes,
-      custom_products: data.customProducts,
-      product_overrides: data.productOverrides,
-      deleted_product_ids: data.deletedProductIds,
-      custom_icons: data.customIcons,
-      lists: data.lists,
-      active_list_id: data.activeListId,
-      loyalty_cards: data.loyaltyCards,
-      category_order: data.categoryOrder,
-      updated_at: new Date().toISOString(),
-      updated_by: userId,
-    }, { onConflict: "household_id" });
+  // Pousse un état vers l'App (remplace son contenu) sans qu'elle le renvoie au serveur.
+  const applyToApp = (hid, data) => {
+    lastLocalData.current = data;
+    try { localStorage.setItem("courses_cache_" + hid, JSON.stringify(data)); } catch (e) {}
+    setRemoteData(data);
+    setRemoteVersion((v) => v + 1);
+  };
+
+  // Intègre une ligne serveur plus récente. Sans modif locale en attente : on la prend telle quelle.
+  // Avec des modifs locales non envoyées : fusion (nos changements rejoués par-dessus la version serveur).
+  const absorbRemote = (hid, row) => {
+    const remote = rowToData(row);
+    const local = lastLocalData.current;
+    const base = baseRef.current || emptyData;
+    const dirty = !!local && stable(local) !== stable(base);
+    setBase(hid, remote, row.updated_at);
+    applyToApp(hid, dirty ? mergeData(base, local, remote) : remote);
+  };
+
+  const scheduleRetry = () => {
+    if (retryTimer.current) return;
+    retryTimer.current = setTimeout(() => { retryTimer.current = null; pushNow(); }, 8000);
+  };
+
+  // Envoi sécurisé : l'écriture n'est acceptée que si la ligne serveur n'a pas changé depuis notre dernière
+  // lecture (verrou optimiste). Sinon -> conflit : on relit, on fusionne, on renvoie. Aucun écrasement silencieux.
+  const pushNow = async () => {
+    if (pushingRef.current) return;
+    pushingRef.current = true;
+    if (retryTimer.current) { clearTimeout(retryTimer.current); retryTimer.current = null; }
+    try {
+      for (let i = 0; i < 6; i++) {
+        const hid = hidRef.current, uid = uidRef.current, data = lastLocalData.current;
+        if (!hid || !uid || !data) break;
+        if (baseRef.current && stable(data) === stable(baseRef.current)) { setOffline(false); break; }
+
+        if (!serverKnownRef.current) {
+          // Démarrage hors-ligne : on lit d'abord le serveur et on fusionne avant d'envoyer quoi que ce soit.
+          const { data: row, error } = await sb.from("courses_data").select("*").eq("household_id", hid).maybeSingle();
+          if (error) { setOffline(true); scheduleRetry(); break; }
+          if (!row) break;
+          if (hid !== hidRef.current) break;
+          absorbRemote(hid, row);
+          continue;
+        }
+
+        const ts = new Date().toISOString();
+        inflightTsRef.current = ts;
+        let q = sb.from("courses_data").update({ ...dataToRow(data), updated_at: ts, updated_by: uid }).eq("household_id", hid);
+        if (serverTsRef.current) q = q.eq("updated_at", serverTsRef.current);
+        const { data: rows, error } = await q.select("updated_at");
+        inflightTsRef.current = null;
+        if (error) { setOffline(true); scheduleRetry(); break; }
+        if (hid !== hidRef.current) break;
+
+        if (rows && rows.length) {
+          setBase(hid, data, rows[0].updated_at);
+          setOffline(false);
+        } else {
+          // Conflit : quelqu'un a modifié le foyer entre-temps
+          const { data: row, error: e2 } = await sb.from("courses_data").select("*").eq("household_id", hid).maybeSingle();
+          if (e2) { setOffline(true); scheduleRetry(); break; }
+          if (!row) break;
+          absorbRemote(hid, row);
+        }
+      }
+    } finally {
+      pushingRef.current = false;
+      // Si l'utilisateur a encore modifié pendant l'envoi (ou si on a abandonné), on repasse plus tard
+      const hid = hidRef.current;
+      if (hid && lastLocalData.current && baseRef.current && stable(lastLocalData.current) !== stable(baseRef.current)) scheduleRetry();
+    }
+  };
+
+  // Relit le serveur et intègre les changements des autres (appelé par le temps réel, le retour au premier plan,
+  // le retour du réseau et un contrôle régulier).
+  const resync = async () => {
+    const hid = hidRef.current;
+    if (!hid) return;
+    if (pushingRef.current || resyncingRef.current) {
+      if (!resyncLaterRef.current) resyncLaterRef.current = setTimeout(() => { resyncLaterRef.current = null; resync(); }, 1500);
+      return;
+    }
+    resyncingRef.current = true;
+    try {
+      const { data: row, error } = await sb.from("courses_data").select("*").eq("household_id", hid).maybeSingle();
+      if (error || !row || hid !== hidRef.current) return;
+      if (sameTs(row.updated_at, serverTsRef.current) || sameTs(row.updated_at, inflightTsRef.current)) { setOffline(false); return; }
+      const hadLocal = lastLocalData.current && baseRef.current && stable(lastLocalData.current) !== stable(baseRef.current);
+      absorbRemote(hid, row);
+      setOffline(false);
+      if (hadLocal) pushNow();
+    } finally { resyncingRef.current = false; }
   };
 
   const handleDataChange = (data) => {
@@ -4608,22 +4867,42 @@ function Root() {
     lastLocalData.current = data;
     // Cache local immédiat (lecture de secours hors-ligne) — indépendant de la synchro Supabase
     try { localStorage.setItem("courses_cache_" + currentHouseholdId, JSON.stringify(data)); } catch (e) {}
-    if (saveTimer.current) clearTimeout(saveTimer.current);
-    saveTimer.current = setTimeout(async () => {
-      const { error } = await pushToSupabase(currentHouseholdId, data, session.user.id);
-      setOffline(!!error);
-    }, 350);
+    if (saveTimer.current) { clearTimeout(saveTimer.current); saveTimer.current = null; }
+    if (baseRef.current && stable(data) === stable(baseRef.current)) return; // rien de nouveau à envoyer
+    saveTimer.current = setTimeout(() => { saveTimer.current = null; pushNow(); }, 350);
   };
 
-  // Dès que la connexion revient, retente d'envoyer la dernière version locale connue
+  // Filets de sécurité : envoi immédiat quand l'app passe en arrière-plan ; rattrapage au retour au premier plan,
+  // au retour du réseau, et contrôle régulier (au cas où la connexion temps réel s'est endormie sans prévenir).
   useEffect(() => {
-    const onOnline = async () => {
-      if (!session || !currentHouseholdId || !lastLocalData.current) return;
-      const { error } = await pushToSupabase(currentHouseholdId, lastLocalData.current, session.user.id);
-      if (!error) setOffline(false);
+    if (!session || !currentHouseholdId) return;
+    const flush = () => {
+      if (saveTimer.current) { clearTimeout(saveTimer.current); saveTimer.current = null; pushNow(); }
     };
-    window.addEventListener("online", onOnline);
-    return () => window.removeEventListener("online", onOnline);
+    const poll = async () => {
+      const hid = hidRef.current;
+      if (!hid) return;
+      const { data: row, error } = await sb.from("courses_data").select("updated_at").eq("household_id", hid).maybeSingle();
+      if (error) { setOffline(true); return; }
+      if (!row) return;
+      if (!sameTs(row.updated_at, serverTsRef.current) && !sameTs(row.updated_at, inflightTsRef.current)) resync();
+      else if (lastLocalData.current && baseRef.current && stable(lastLocalData.current) !== stable(baseRef.current)) pushNow();
+      else setOffline(false);
+    };
+    const wake = () => { if (document.visibilityState === "visible") { pushNow(); poll(); } };
+    const onVis = () => { if (document.visibilityState === "hidden") flush(); else wake(); };
+    document.addEventListener("visibilitychange", onVis);
+    window.addEventListener("online", wake);
+    window.addEventListener("focus", wake);
+    window.addEventListener("pagehide", flush);
+    const iv = setInterval(() => { if (document.visibilityState === "visible") poll(); }, 15000);
+    return () => {
+      document.removeEventListener("visibilitychange", onVis);
+      window.removeEventListener("online", wake);
+      window.removeEventListener("focus", wake);
+      window.removeEventListener("pagehide", flush);
+      clearInterval(iv);
+    };
   }, [session?.user?.id, currentHouseholdId]);
 
   if (session === undefined) {
