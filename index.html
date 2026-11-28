@@ -3074,11 +3074,41 @@ function App({ initialData, remoteData, remoteVersion, onDataChange, householdNa
     downloadJson(`liste-courses-${data.date}.json`, data);
     setCloudMessage("✓ Liste exportée");
   };
+  const buildListText = () => {
+    const fmtQty = (n) => String(n).replace(".", ",");
+    const byCat = {};
+    visibleList.forEach((it) => {
+      const p = products.find((pr) => pr.id === it.productId);
+      if (!p) return;
+      (byCat[p.cat] = byCat[p.cat] || []).push({ it, p });
+    });
+    const lines = [`Liste de courses - ${activeList?.name || "Ma liste"}`];
+    orderedCategoryKeys.forEach((k) => {
+      const entries = byCat[k];
+      if (!entries) return;
+      lines.push("", (catInfo(k) || {}).label || k);
+      entries.forEach(({ it, p }) => {
+        const qty = it.unit === "paquet" ? fmtQty(it.qty) : `${fmtQty(it.qty)} ${it.unit}`;
+        lines.push(`- ${p.name}${it.note ? ` (${it.note})` : ""} : ${qty}`);
+      });
+    });
+    return lines.join("\n");
+  };
   const copyShoppingList = async () => {
     try {
-      await navigator.clipboard.writeText(JSON.stringify(buildListExport(), null, 2));
+      await navigator.clipboard.writeText(buildListText());
       setCloudMessage("✓ Liste copiée");
     } catch (e) { setCloudMessage("❌ Copie impossible"); }
+  };
+  const exportShoppingListText = () => {
+    const blob = new Blob([buildListText()], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `liste-courses-${new Date().toISOString().slice(0, 10)}.txt`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setCloudMessage("✓ Liste exportée");
   };
 
   const [addRecipeModal, setAddRecipeModal] = useState(null); // recette en cours de sélection d'ingrédients
@@ -3755,20 +3785,20 @@ function App({ initialData, remoteData, remoteVersion, onDataChange, householdNa
                 <>
                   <label style={{ fontSize: 12.5, fontWeight: 600, color: "#9A9887", textTransform: "uppercase", letterSpacing: "0.04em" }}>Exporter la liste de course</label>
                   <p style={{ fontSize: 11.5, color: "#ADAB98", margin: "8px 0 14px", lineHeight: 1.4 }}>
-                    Exporte tous les produits et quantités de la liste actuelle ({visibleList.length} article{visibleList.length > 1 ? "s" : ""}), avec les infos du catalogue (prix, poids, sous-produits). Pratique à envoyer avec un ticket de caisse.
+                    Une liste classique, classée par rayon, avec les quantités ({visibleList.length} article{visibleList.length > 1 ? "s" : ""}). Tu peux la copier-coller ou la télécharger en fichier texte.
                   </p>
                   <div style={{ display: "flex", gap: 8 }}>
                     <button
-                      onClick={exportShoppingList}
+                      onClick={copyShoppingList}
                       style={{ flex: 1, padding: "13px 16px", borderRadius: 12, border: "none", background: "var(--color-accent)", color: "var(--color-primary)", fontWeight: 700, fontSize: 13.5, cursor: "pointer" }}
                     >
-                      📥 Télécharger
+                      📋 Copier
                     </button>
                     <button
-                      onClick={copyShoppingList}
+                      onClick={exportShoppingListText}
                       style={{ flex: 1, padding: "13px 16px", borderRadius: 12, border: "1px solid var(--color-primary-border)", background: "var(--color-primary)", color: "#23262E", fontWeight: 600, fontSize: 13.5, cursor: "pointer" }}
                     >
-                      📋 Copier
+                      📥 Fichier
                     </button>
                   </div>
                 </>
@@ -3803,6 +3833,14 @@ function App({ initialData, remoteData, remoteVersion, onDataChange, householdNa
                   <p style={{ fontSize: 11.5, color: "#ADAB98", margin: "8px 0 0", lineHeight: 1.4 }}>
                     Un seul fichier pour tout : id, nom, tag, icône, rayon, prix, poids et sous-produits, pour le catalogue de base comme pour tes articles personnalisés.
                   </p>
+                  <label style={{ fontSize: 12.5, fontWeight: 600, color: "#9A9887", textTransform: "uppercase", letterSpacing: "0.04em", display: "block", marginTop: 22 }}>Liste de course</label>
+                  <button
+                    onClick={exportShoppingList}
+                    title="Exporte la liste actuelle (quantités + infos catalogue : prix, poids, sous-produits) en JSON"
+                    style={{ width: "100%", marginTop: 8, padding: "13px 16px", borderRadius: 12, border: "1px solid var(--color-primary-border)", background: "var(--color-primary)", color: "#23262E", fontWeight: 600, fontSize: 13.5, cursor: "pointer" }}
+                  >
+                    Exporter la liste de course
+                  </button>
                   <p style={{ fontSize: 11.5, color: "#ADAB98", margin: "10px 0 0", lineHeight: 1.4 }}>
                     {customProducts.length === 0
                       ? "Aucun article personnalisé pour l'instant."
