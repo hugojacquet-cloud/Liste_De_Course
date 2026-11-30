@@ -168,6 +168,11 @@ const CATEGORIES = [
   { key: "autre", label: "Autre", accent: "#9A9A88", tint: "#F0EEE4" },
 ];
 const catInfo = (key) => CATEGORIES.find((c) => c.key === key);
+function normalizeCategoryOrder(stored) {
+  const known = new Set(CATEGORIES.map((c) => c.key));
+  const filtered = (stored ?? []).filter((k, i, a) => known.has(k) && a.indexOf(k) === i);
+  return [...filtered, ...CATEGORIES.map((c) => c.key).filter((k) => !filtered.includes(k))];
+}
 
 // --- Base produits ---------------------------------------------------------
 
@@ -752,7 +757,7 @@ function ItemModal({ product, initial, onClose, onConfirm, onDelete, confirmLabe
         <div style={{ display: "flex", alignItems: "center", gap: 10, margin: "8px 0 18px" }}>
           <button
             onClick={() => setQty((q) => {
-              if (unit === "kg" || unit === "L") return Math.max(0, +(q - 0.5).toFixed(2));
+              if (unit === "kg") return Math.max(0, +(q - 0.5).toFixed(2));
               // En grammes, on arrondit systématiquement à la dizaine la plus proche avant de
               // retirer le pas, pour ne jamais dériver sur des valeurs du type 51, 41, 31…
               if (unit === "g") return Math.max(0, Math.round((q - 50) / 10) * 10);
@@ -765,7 +770,7 @@ function ItemModal({ product, initial, onClose, onConfirm, onDelete, confirmLabe
           <input type="number" value={qty} onChange={(e) => setQty(Number(e.target.value))} style={{ flex: 1, textAlign: "center", background: "var(--color-primary)", border: "1px solid var(--color-primary-border)", borderRadius: 10, color: "#23262E", fontSize: 16, fontWeight: 600, padding: "10px 6px", outline: "none" }} />
           <button
             onClick={() => setQty((q) => {
-              if (unit === "kg" || unit === "L") return +(q + 0.5).toFixed(2);
+              if (unit === "kg") return +(q + 0.5).toFixed(2);
               if (unit === "g") return Math.round((q + 50) / 10) * 10;
               return q + 1;
             })}
@@ -806,7 +811,7 @@ function ItemModal({ product, initial, onClose, onConfirm, onDelete, confirmLabe
             </button>
           )}
           <button
-            onClick={() => onConfirm({ qty, unit, note: note.trim() })}
+            onClick={() => onConfirm({ qty: Number.isFinite(qty) && qty > 0 ? qty : 1, unit, note: note.trim() })}
             style={{ flex: 1, padding: "13px 18px", borderRadius: 12, border: "none", background: c.accent, color: "var(--color-primary)", fontWeight: 700, fontSize: 14.5, cursor: "pointer" }}
           >
             {confirmLabel || (isEdit ? "Enregistrer" : "Ajouter")}
@@ -2468,12 +2473,26 @@ function ListChartModal({ visibleList, products, onClose }) {
 
 // --- App -------------------------------------------------------------------
 
-function App({ initialData, remoteData, remoteVersion, onDataChange, householdName, householdId, isAdmin, optionsOpen, onCloseOptions, onOpenOptions, onOpenFoyer, onOpenAccount }) {
+function App({ initialData, remoteData, remoteVersion, remoteBase, onDataChange, householdName, householdId, isAdmin, optionsOpen, onCloseOptions, onOpenOptions, onOpenFoyer, onOpenAccount }) {
   const [tab, setTab] = useState("liste");
   const [query, setQuery] = useState("");
   const [catalogQuery, setCatalogQuery] = useState("");
   const [lists, setLists] = useState(() => initialData?.lists ?? [{ id: "default", name: "Ma liste" }]);
-  const [activeListId, setActiveListId] = useState(() => initialData?.activeListId ?? (initialData?.lists?.[0]?.id ?? "default"));
+  // La liste affichée est propre à chaque appareil (non synchronisée) : changer de liste chez l'un
+  // ne doit pas faire sauter l'écran des autres ni rediriger leurs ajouts.
+  const [activeListId, setActiveListIdRaw] = useState(() => {
+    let stored = null;
+    try { stored = localStorage.getItem("courses_active_list_" + householdId); } catch (e) {}
+    const ls = initialData?.lists ?? [];
+    return stored && ls.some((l) => l.id === stored) ? stored : (ls[0]?.id ?? "default");
+  });
+  const setActiveListId = (id) => {
+    setActiveListIdRaw(id);
+    try { localStorage.setItem("courses_active_list_" + householdId, id); } catch (e) {}
+  };
+  // Si la liste active a été supprimée par quelqu'un d'autre, on retombe sur la première liste.
+  const activeList = lists.find((l) => l.id === activeListId) || lists[0];
+  const currentListId = activeList?.id;
   const [showListSwitcher, setShowListSwitcher] = useState(false);
   const [showChart, setShowChart] = useState(false);
   const [list, setList] = useState(() => initialData?.list ?? []);
@@ -2494,13 +2513,7 @@ function App({ initialData, remoteData, remoteVersion, onDataChange, householdNa
   const [deletedProductIds, setDeletedProductIds] = useState(() => initialData?.deletedProductIds ?? []); // ids d'articles (de base) supprimés
   const [customIcons, setCustomIcons] = useState(() => initialData?.customIcons ?? []); // icônes/emoji perso importés (data URLs)
   // Ordre des rayons dans "Tous les produits" (et donc dans "Ma liste") — personnalisable, partagé avec le foyer.
-  const [categoryOrder, setCategoryOrder] = useState(() => {
-    const stored = initialData?.categoryOrder ?? [];
-    const known = new Set(CATEGORIES.map((c) => c.key));
-    const filtered = stored.filter((k) => known.has(k));
-    const missing = CATEGORIES.map((c) => c.key).filter((k) => !filtered.includes(k));
-    return [...filtered, ...missing];
-  });
+  const [categoryOrder, setCategoryOrder] = useState(() => normalizeCategoryOrder(initialData?.categoryOrder));
   const [showCategoryOrder, setShowCategoryOrder] = useState(false);
   const moveCategory = (key, dir) => {
     setCategoryOrder((order) => {
@@ -2514,6 +2527,9 @@ function App({ initialData, remoteData, remoteVersion, onDataChange, householdNa
   };
   const [productModal, setProductModal] = useState(null); // null | {mode:'create'} | {mode:'edit', product}
   const [loyaltyCards, setLoyaltyCards] = useState(() => initialData?.loyaltyCards ?? []); // cartes de fidélité { id, name, code, color }
+  // Instantané de l'état courant, relu au moment d'appliquer une mise à jour distante (voir plus bas)
+  const stateRef = useRef(null);
+  stateRef.current = { list, recipes, customProducts, productOverrides, deletedProductIds, customIcons, lists, loyaltyCards, categoryOrder };
   const [showCardsManager, setShowCardsManager] = useState(false);
   const [cardModal, setCardModal] = useState(null); // null | {mode:'create'} | {mode:'edit', card}
   const [viewingCard, setViewingCard] = useState(null); // carte affichée en grand (code-barres)
@@ -2595,27 +2611,34 @@ function App({ initialData, remoteData, remoteVersion, onDataChange, householdNa
 
   useEffect(() => {
     if (skipNextPush.current) { skipNextPush.current = false; return; }
-    if (onDataChange) onDataChange({ list, recipes, customProducts, productOverrides, deletedProductIds, customIcons, lists, activeListId, loyaltyCards, categoryOrder });
-  }, [list, recipes, customProducts, productOverrides, deletedProductIds, customIcons, lists, activeListId, loyaltyCards, categoryOrder]);
+    if (onDataChange) onDataChange({ list, recipes, customProducts, productOverrides, deletedProductIds, customIcons, lists, loyaltyCards, categoryOrder });
+  }, [list, recipes, customProducts, productOverrides, deletedProductIds, customIcons, lists, loyaltyCards, categoryOrder]);
 
-  // Applique les changements reçus en temps réel d'un autre utilisateur du foyer
+  // Applique les changements reçus d'un autre utilisateur du foyer. Si l'utilisateur a modifié quelque
+  // chose entre le calcul de la fusion (Root) et ce rendu, on rejoue ses modifs par-dessus (fusion à
+  // 3 voies) au lieu de les écraser, et on les renvoie au serveur (pas de skipNextPush dans ce cas).
   useEffect(() => {
     if (!remoteData || remoteVersion === lastAppliedRemoteVersion.current) return;
     lastAppliedRemoteVersion.current = remoteVersion;
-    skipNextPush.current = true;
-    setList(remoteData.list ?? []);
-    setRecipes(remoteData.recipes ?? []);
-    setCustomProducts(remoteData.customProducts ?? []);
-    setProductOverrides(remoteData.productOverrides ?? {});
-    setDeletedProductIds(remoteData.deletedProductIds ?? []);
-    setCustomIcons(remoteData.customIcons ?? []);
-    setLoyaltyCards(remoteData.loyaltyCards ?? []);
-    setLists(remoteData.lists?.length ? remoteData.lists : [{ id: "default", name: "Ma liste" }]);
-    setActiveListId(remoteData.activeListId ?? remoteData.lists?.[0]?.id ?? "default");
-    const knownKeys = new Set(CATEGORIES.map((c) => c.key));
-    const storedOrder = (remoteData.categoryOrder ?? []).filter((k) => knownKeys.has(k));
-    const missingKeys = CATEGORIES.map((c) => c.key).filter((k) => !storedOrder.includes(k));
-    setCategoryOrder([...storedOrder, ...missingKeys]);
+    let merged = remoteBase ? mergeData(remoteBase, { ...emptyData, ...stateRef.current }, remoteData) : remoteData;
+    const lst = merged.lists?.length ? merged.lists : [{ id: "default", name: "Ma liste" }];
+    merged = {
+      ...merged,
+      lists: lst,
+      // purge les articles orphelins (liste supprimée entre-temps par un autre membre)
+      list: (merged.list ?? []).filter((it) => !it.group || lst.some((l) => l.id === it.group)),
+      categoryOrder: normalizeCategoryOrder(merged.categoryOrder),
+    };
+    skipNextPush.current = stable(merged) === stable(remoteData);
+    setList(merged.list);
+    setRecipes(merged.recipes ?? []);
+    setCustomProducts(merged.customProducts ?? []);
+    setProductOverrides(merged.productOverrides ?? {});
+    setDeletedProductIds(merged.deletedProductIds ?? []);
+    setCustomIcons(merged.customIcons ?? []);
+    setLoyaltyCards(merged.loyaltyCards ?? []);
+    setLists(merged.lists);
+    setCategoryOrder(merged.categoryOrder);
   }, [remoteVersion]);
 
 
@@ -2819,6 +2842,7 @@ function App({ initialData, remoteData, remoteVersion, onDataChange, householdNa
     return [...base, ...customs];
   }, [customProducts, productOverrides, deletedProductIds]);
 
+  const productById = useMemo(() => new Map(products.map((p) => [p.id, p])), [products]);
   const addCustomProduct = ({ name, tag, icon, cat, priceUnit, priceKg, weight, variants }) => {
     const p = { id: `custom-${Date.now()}`, name, tag: tag ?? name, icon, cat, priceUnit: priceUnit ?? null, priceKg: priceKg ?? null, weight: weight ?? null, variants: variants ?? [] };
     setCustomProducts((l) => [...l, p]);
@@ -2927,8 +2951,8 @@ function App({ initialData, remoteData, remoteVersion, onDataChange, householdNa
   };
 
   const visibleList = useMemo(
-    () => list.filter((it) => (it.group || lists[0]?.id) === activeListId),
-    [list, lists, activeListId]
+    () => list.filter((it) => (it.group || lists[0]?.id) === currentListId),
+    [list, lists, currentListId]
   );
   const orderedCategoryKeys = useMemo(() => {
     const known = new Set(CATEGORIES.map((c) => c.key));
@@ -2941,7 +2965,7 @@ function App({ initialData, remoteData, remoteVersion, onDataChange, householdNa
     const map = {};
     visibleList.forEach((item) => {
       if (item.bought) return;
-      const p = products.find((pr) => pr.id === item.productId);
+      const p = productById.get(item.productId);
       if (!p) return;
       if (!map[p.cat]) map[p.cat] = [];
       map[p.cat].push({ item, product: p });
@@ -2951,7 +2975,7 @@ function App({ initialData, remoteData, remoteVersion, onDataChange, householdNa
   const boughtItems = useMemo(() => {
     return visibleList
       .filter((item) => item.bought)
-      .map((item) => ({ item, product: products.find((pr) => pr.id === item.productId) }))
+      .map((item) => ({ item, product: productById.get(item.productId) }))
       .filter((x) => x.product)
       .sort((a, b) => a.product.name.localeCompare(b.product.name, "fr", { sensitivity: "base" }));
   }, [visibleList, products]);
@@ -2994,8 +3018,8 @@ function App({ initialData, remoteData, remoteVersion, onDataChange, householdNa
 
   const toggleBought = (listId) => setList((l) => l.map((it) => (it.listId === listId ? { ...it, bought: !it.bought } : it)));
   const clearBought = () => {
-    const removed = list.filter((it) => it.bought && (it.group || lists[0]?.id) === activeListId);
-    setList((l) => l.filter((it) => !(it.bought && (it.group || lists[0]?.id) === activeListId)));
+    const removed = list.filter((it) => it.bought && (it.group || lists[0]?.id) === currentListId);
+    setList((l) => l.filter((it) => !(it.bought && (it.group || lists[0]?.id) === currentListId)));
     setConfirmClearBought(false);
     if (removed.length) showUndo(removed);
   };
@@ -3011,16 +3035,20 @@ function App({ initialData, remoteData, remoteVersion, onDataChange, householdNa
     if (lists.length <= 1) return; // toujours garder au moins une liste
     setLists((l) => l.filter((x) => x.id !== id));
     setList((l) => l.filter((it) => (it.group || lists[0]?.id) !== id)); // supprime aussi ses articles
-    if (activeListId === id) setActiveListId(lists.find((x) => x.id !== id)?.id);
+    if (currentListId === id) setActiveListId(lists.find((x) => x.id !== id)?.id);
   };
-  const activeList = lists.find((l) => l.id === activeListId) || lists[0];
 
 
   const confirmModal = ({ qty, unit, note }) => {
     if (editingListId) {
       setList((l) => l.map((it) => (it.listId === editingListId ? { ...it, qty, unit, note } : it)));
     } else {
-      setList((l) => [...l, { listId: `${modalProduct.id}-${Date.now()}`, productId: modalProduct.id, qty, unit, note, group: activeListId }]);
+      // Déjà dans la liste (même produit, unité et note, non acheté) : on cumule la quantité au lieu de dupliquer
+      setList((l) => {
+        const ex = l.find((it) => !it.bought && it.productId === modalProduct.id && it.unit === unit && (it.note || "") === (note || "") && (it.group || lists[0]?.id) === currentListId);
+        if (ex) return l.map((it) => (it.listId === ex.listId ? { ...it, qty: Math.round((it.qty + qty) * 100) / 100 } : it));
+        return [...l, { listId: `${modalProduct.id}-${Date.now()}`, productId: modalProduct.id, qty, unit, note, group: currentListId }];
+      });
     }
     setModalProduct(null);
     setEditingListId(null);
@@ -3043,7 +3071,7 @@ function App({ initialData, remoteData, remoteVersion, onDataChange, householdNa
       qty: Math.round(ing.qty * scale * 100) / 100,
       unit: ing.unit,
       note: ing.note,
-      group: activeListId,
+      group: currentListId,
       fromRecipe: recipe.name,
     }));
     setList((l) => [...l, ...newEntries]);
@@ -3138,7 +3166,7 @@ function App({ initialData, remoteData, remoteVersion, onDataChange, householdNa
     let total = 0;
     let hasAny = false;
     visibleList.forEach((item) => {
-      const p = products.find((pr) => pr.id === item.productId);
+      const p = productById.get(item.productId);
       const est = estimateItemPrice(item, p);
       if (est != null) { total += est; hasAny = true; }
     });
@@ -3596,7 +3624,7 @@ function App({ initialData, remoteData, remoteVersion, onDataChange, householdNa
       {showListSwitcher && (
         <ListSwitcherModal
           lists={lists}
-          activeListId={activeListId}
+          activeListId={currentListId}
           onClose={() => setShowListSwitcher(false)}
           onSelect={(id) => { setActiveListId(id); setShowListSwitcher(false); }}
           onCreate={createList}
@@ -3911,7 +3939,7 @@ const ADMIN_USER_ID = "1a1b0329-81b1-4e69-8198-4ab206defe21";
 
 const emptyData = {
   list: [], recipes: [], customProducts: [], productOverrides: {}, deletedProductIds: [],
-  customIcons: [], lists: [{ id: "default", name: "Ma liste" }], activeListId: "default", loyaltyCards: [],
+  customIcons: [], lists: [{ id: "default", name: "Ma liste" }], loyaltyCards: [],
   categoryOrder: [],
 };
 
@@ -3925,9 +3953,8 @@ function rowToData(row) {
     deletedProductIds: row.deleted_product_ids ?? [],
     customIcons: row.custom_icons ?? [],
     lists: row.lists?.length ? row.lists : [{ id: "default", name: "Ma liste" }],
-    activeListId: row.active_list_id ?? (row.lists?.[0]?.id ?? "default"),
     loyaltyCards: row.loyalty_cards ?? [],
-    categoryOrder: row.category_order ?? [],
+    categoryOrder: normalizeCategoryOrder(row.category_order),
   };
 }
 
@@ -3950,13 +3977,25 @@ function dataToRow(d) {
   return {
     list: d.list, recipes: d.recipes, custom_products: d.customProducts,
     product_overrides: d.productOverrides, deleted_product_ids: d.deletedProductIds,
-    custom_icons: d.customIcons, lists: d.lists, active_list_id: d.activeListId,
+    custom_icons: d.customIcons, lists: d.lists,
     loyalty_cards: d.loyaltyCards, category_order: d.categoryOrder,
   };
 }
 // Fusion d'un tableau d'objets identifiés par une clé : on part de la version serveur (remote) et on
 // y rejoue uniquement ce que NOUS avons changé depuis la dernière synchro (base) : ajouts, retraits, modifs.
-function mergeByKey(base, local, remote, keyOf) {
+// Fusion champ par champ d'un même objet : on part de la version serveur et on y rejoue uniquement
+// les champs que NOUS avons modifiés (ex : un tick "acheté" ne perd pas un changement de quantité d'un autre).
+function mergeFields(bv, lv, rv) {
+  const isObj = (x) => x && typeof x === "object" && !Array.isArray(x);
+  if (!isObj(bv) || !isObj(lv) || !isObj(rv)) return lv;
+  const m = { ...rv };
+  Object.keys(lv).forEach((f) => { if (stable(bv[f]) !== stable(lv[f])) m[f] = lv[f]; });
+  Object.keys(bv).forEach((f) => { if (!(f in lv)) delete m[f]; });
+  return m;
+}
+// Fusion d'un tableau d'objets identifiés par une clé : on part de la version serveur (remote) et on
+// y rejoue uniquement ce que NOUS avons changé depuis la dernière synchro (base) : ajouts, retraits, modifs.
+function mergeByKey(base, local, remote, keyOf, fieldLevel) {
   const bm = new Map((base || []).map((x) => [keyOf(x), x]));
   const lm = new Map((local || []).map((x) => [keyOf(x), x]));
   const out = new Map();
@@ -3964,7 +4003,9 @@ function mergeByKey(base, local, remote, keyOf) {
   bm.forEach((_, k) => { if (!lm.has(k)) out.delete(k); });
   lm.forEach((lv, k) => {
     const bv = bm.get(k);
-    if (bv === undefined || stable(bv) !== stable(lv)) out.set(k, lv);
+    if (bv === undefined) { out.set(k, lv); return; }
+    if (stable(bv) === stable(lv)) return;
+    out.set(k, fieldLevel && out.has(k) ? mergeFields(bv, lv, out.get(k)) : lv);
   });
   return [...out.values()];
 }
@@ -3972,22 +4013,24 @@ function mergeObj(base, local, remote) {
   const out = { ...(remote || {}) };
   const b = base || {}, l = local || {};
   Object.keys(b).forEach((k) => { if (!(k in l)) delete out[k]; });
-  Object.keys(l).forEach((k) => { if (!(k in b) || stable(b[k]) !== stable(l[k])) out[k] = l[k]; });
+  Object.keys(l).forEach((k) => {
+    if (!(k in b)) out[k] = l[k];
+    else if (stable(b[k]) !== stable(l[k])) out[k] = mergeFields(b[k], l[k], out[k]);
+  });
   return out;
 }
 const pickChanged = (b, l, r) => (stable(l) !== stable(b) ? l : r);
 function mergeData(base, local, remote) {
   const b = base || emptyData;
   return {
-    list: mergeByKey(b.list, local.list, remote.list, (x) => x.listId),
-    recipes: mergeByKey(b.recipes, local.recipes, remote.recipes, (x) => x.id),
-    customProducts: mergeByKey(b.customProducts, local.customProducts, remote.customProducts, (x) => x.id),
+    list: mergeByKey(b.list, local.list, remote.list, (x) => x.listId, true),
+    recipes: mergeByKey(b.recipes, local.recipes, remote.recipes, (x) => x.id, true),
+    customProducts: mergeByKey(b.customProducts, local.customProducts, remote.customProducts, (x) => x.id, true),
     productOverrides: mergeObj(b.productOverrides, local.productOverrides, remote.productOverrides),
     deletedProductIds: mergeByKey(b.deletedProductIds, local.deletedProductIds, remote.deletedProductIds, (x) => x),
     customIcons: mergeByKey(b.customIcons, local.customIcons, remote.customIcons, (x) => x),
-    lists: mergeByKey(b.lists, local.lists, remote.lists, (x) => x.id),
-    activeListId: pickChanged(b.activeListId, local.activeListId, remote.activeListId),
-    loyaltyCards: mergeByKey(b.loyaltyCards, local.loyaltyCards, remote.loyaltyCards, (x) => x.id),
+    lists: mergeByKey(b.lists, local.lists, remote.lists, (x) => x.id, true),
+    loyaltyCards: mergeByKey(b.loyaltyCards, local.loyaltyCards, remote.loyaltyCards, (x) => x.id, true),
     categoryOrder: pickChanged(b.categoryOrder, local.categoryOrder, remote.categoryOrder),
   };
 }
@@ -4470,6 +4513,7 @@ function Root() {
   const resyncingRef = useRef(false);
   const resyncLaterRef = useRef(null);
   const retryTimer = useRef(null);
+  const remoteBaseRef = useRef(null);   // état local au moment de la fusion (base pour rejouer d'éventuelles modifs faites pendant le rendu)
 
   useEffect(() => {
     sb.auth.getSession().then(({ data }) => setSession(data.session ?? null));
@@ -4514,7 +4558,8 @@ function Root() {
   const joinHousehold = async (uid, householdId) => {
     const { data: hh } = await sb.from("courses_households").select("id").eq("id", householdId).maybeSingle();
     if (!hh) return false;
-    await sb.from("courses_household_members").insert({ household_id: householdId, user_id: uid });
+    const { error: joinErr } = await sb.from("courses_household_members").insert({ household_id: householdId, user_id: uid });
+    if (joinErr && joinErr.code !== "23505") return false; // 23505 = déjà membre
     return true;
   };
 
@@ -4598,6 +4643,7 @@ function Root() {
     // Évite qu'un ancien état distant (autre foyer) soit rejoué dans la nouvelle App
     setRemoteData(null);
     setRemoteVersion(0);
+    remoteBaseRef.current = null;
     setOffline(false);
     baseRef.current = null; serverTsRef.current = null; serverKnownRef.current = false;
     inflightTsRef.current = null; lastLocalData.current = null;
@@ -4612,8 +4658,15 @@ function Root() {
           row = ins.data;
         }
         if (cancelled) return;
-        const data = rowToData(row);
-        setBase(hid, data, row.updated_at);
+        const server = rowToData(row);
+        // Modifs faites sur cet appareil mais jamais envoyées (app fermée/suspendue avant l'envoi, rechargement
+        // du service worker...) : on les fusionne avec le serveur au lieu de les écraser.
+        let cachedLocal = null, storedBase = null;
+        try { cachedLocal = JSON.parse(localStorage.getItem("courses_cache_" + hid) || "null"); } catch (e2) {}
+        try { storedBase = JSON.parse(localStorage.getItem("courses_base_" + hid) || "null"); } catch (e2) {}
+        const hasUnsent = cachedLocal && storedBase && stable(cachedLocal) !== stable(storedBase);
+        const data = hasUnsent ? mergeData(storedBase, { ...emptyData, ...cachedLocal }, server) : server;
+        setBase(hid, server, row.updated_at);
         lastLocalData.current = data;
         try { localStorage.setItem("courses_cache_" + hid, JSON.stringify(data)); } catch (e) {}
         setInitialData(data);
@@ -4697,7 +4750,12 @@ function Root() {
     if (!session) return false;
     const { data: hh, error } = await sb.from("courses_households").insert({ name: name || "Nouveau foyer" }).select().single();
     if (error) { setHouseholdError(error.message); return false; }
-    await sb.from("courses_household_members").insert({ household_id: hh.id, user_id: session.user.id });
+    const { error: memErr } = await sb.from("courses_household_members").insert({ household_id: hh.id, user_id: session.user.id });
+    if (memErr) {
+      await sb.from("courses_households").delete().eq("id", hh.id); // évite un foyer orphelin
+      setHouseholdError(memErr.message);
+      return false;
+    }
     await loadMyHouseholds(session.user.id);
     setStoredHouseholdId(hh.id);
     setCurrentHouseholdId(hh.id);
@@ -4773,7 +4831,8 @@ function Root() {
   };
 
   // Pousse un état vers l'App (remplace son contenu) sans qu'elle le renvoie au serveur.
-  const applyToApp = (hid, data) => {
+  const applyToApp = (hid, data, prevLocal) => {
+    remoteBaseRef.current = prevLocal || null;
     lastLocalData.current = data;
     try { localStorage.setItem("courses_cache_" + hid, JSON.stringify(data)); } catch (e) {}
     setRemoteData(data);
@@ -4788,7 +4847,7 @@ function Root() {
     const base = baseRef.current || emptyData;
     const dirty = !!local && stable(local) !== stable(base);
     setBase(hid, remote, row.updated_at);
-    applyToApp(hid, dirty ? mergeData(base, local, remote) : remote);
+    applyToApp(hid, dirty ? mergeData(base, local, remote) : remote, local);
   };
 
   const scheduleRetry = () => {
@@ -4820,7 +4879,12 @@ function Root() {
 
         const ts = new Date().toISOString();
         inflightTsRef.current = ts;
-        let q = sb.from("courses_data").update({ ...dataToRow(data), updated_at: ts, updated_by: uid }).eq("household_id", hid);
+        // On n'envoie que les colonnes modifiées (le verrou sur updated_at garantit que le reste est inchangé côté serveur)
+        const fullRow = dataToRow(data);
+        const baseRow = baseRef.current ? dataToRow(baseRef.current) : null;
+        const patch = {};
+        Object.keys(fullRow).forEach((k) => { if (!baseRow || stable(fullRow[k]) !== stable(baseRow[k])) patch[k] = fullRow[k]; });
+        let q = sb.from("courses_data").update({ ...patch, updated_at: ts, updated_by: uid }).eq("household_id", hid);
         if (serverTsRef.current) q = q.eq("updated_at", serverTsRef.current);
         const { data: rows, error } = await q.select("updated_at");
         inflightTsRef.current = null;
@@ -4835,6 +4899,8 @@ function Root() {
           const { data: row, error: e2 } = await sb.from("courses_data").select("*").eq("household_id", hid).maybeSingle();
           if (e2) { setOffline(true); scheduleRetry(); break; }
           if (!row) break;
+          // Aucune ligne modifiée alors que le serveur n'a pas bougé : écriture refusée (RLS/permissions), pas un conflit
+          if (sameTs(row.updated_at, serverTsRef.current)) { setOffline(true); scheduleRetry(); break; }
           absorbRemote(hid, row);
         }
       }
@@ -4874,7 +4940,7 @@ function Root() {
     try { localStorage.setItem("courses_cache_" + currentHouseholdId, JSON.stringify(data)); } catch (e) {}
     if (saveTimer.current) { clearTimeout(saveTimer.current); saveTimer.current = null; }
     if (baseRef.current && stable(data) === stable(baseRef.current)) return; // rien de nouveau à envoyer
-    saveTimer.current = setTimeout(() => { saveTimer.current = null; pushNow(); }, 350);
+    saveTimer.current = setTimeout(() => { saveTimer.current = null; pushNow(); }, 150);
   };
 
   // Filets de sécurité : envoi immédiat quand l'app passe en arrière-plan ; rattrapage au retour au premier plan,
@@ -4954,7 +5020,7 @@ function Root() {
         </div>
       )}
 
-      <App key={currentHouseholdId} initialData={initialData} remoteData={remoteData} remoteVersion={remoteVersion} onDataChange={handleDataChange} householdName={currentHousehold?.name} householdId={currentHouseholdId} isAdmin={session.user.id === ADMIN_USER_ID} optionsOpen={showOptions} onCloseOptions={() => setShowOptions(false)} onOpenOptions={() => setShowOptions(true)} onOpenFoyer={() => setShowFoyer(true)} onOpenAccount={() => setShowAccount(true)} />
+      <App key={currentHouseholdId} initialData={initialData} remoteData={remoteData} remoteVersion={remoteVersion} remoteBase={remoteBaseRef.current} onDataChange={handleDataChange} householdName={currentHousehold?.name} householdId={currentHouseholdId} isAdmin={session.user.id === ADMIN_USER_ID} optionsOpen={showOptions} onCloseOptions={() => setShowOptions(false)} onOpenOptions={() => setShowOptions(true)} onOpenFoyer={() => setShowFoyer(true)} onOpenAccount={() => setShowAccount(true)} />
 
       {showAccount && (
         <AccountModal
